@@ -24,6 +24,16 @@ function applySavedLayout() {
                     slot.appendChild(panel);
                 }
             });
+
+            // Upewnij się, że każdy nowy panel (np. panel-music) ma swój slot, nawet jeśli stary zapis go nie uwzględniał
+            const allSlots = Array.from(document.querySelectorAll('.panel-slot'));
+            const emptySlots = allSlots.filter(s => !s.querySelector('.app-panel'));
+            Object.values(DEFAULT_LAYOUT).forEach(panelId => {
+                const panel = document.getElementById(panelId);
+                if (panel && !panel.closest('.panel-slot') && emptySlots.length > 0) {
+                    emptySlots.shift().appendChild(panel);
+                }
+            });
         }
     } catch (e) {
         console.warn('Nie udało się załadować zapisanego układu:', e);
@@ -768,14 +778,19 @@ function spawnFloatingTreats(event, treatEmojis, count) {
 
 /**
  * LISTA UTWORÓW W FOLDERZE "piosenki/":
- * Odtwarzacz automatycznie wykrywa pliki z folderu "piosenki/" (np. 1.mp3, 2.mp3, 3.mp3...
- * lub wszystkie pliki .mp3 przy uruchomieniu przez serwer lokalny / hosting).
- * Możesz także wpisać poniżej własne nazwy plików MP3 znajdujących się w folderze "piosenki":
+ * Domyślna lista zawiera pliki 1.mp3 - 8.mp3 z folderu "piosenki/", dzięki czemu ładują się
+ * natychmiast w każdej przeglądarce (Firefox, Chrome, Brave, Safari) zarówno z dysku (file://) jak i serwera.
+ * Dodatkowo skrypt automatycznie sprawdza, czy w folderze pojawiły się kolejne pliki (9.mp3, 10.mp3...).
  */
 const MANUAL_PLAYLIST = [
-    // Przykłady (odkomentuj lub dopisz własne pliki, jeśli mają niestandardowe nazwy):
-    // { src: 'piosenki/utwor1.mp3', title: 'Utwór 1' },
-    // { src: 'piosenki/moj_pies.mp3', title: 'Mój Pies Ben' },
+    { src: 'piosenki/1.mp3', title: 'Utwór 1 (1.mp3)' },
+    { src: 'piosenki/2.mp3', title: 'Utwór 2 (2.mp3)' },
+    { src: 'piosenki/3.mp3', title: 'Utwór 3 (3.mp3)' },
+    { src: 'piosenki/4.mp3', title: 'Utwór 4 (4.mp3)' },
+    { src: 'piosenki/5.mp3', title: 'Utwór 5 (5.mp3)' },
+    { src: 'piosenki/6.mp3', title: 'Utwór 6 (6.mp3)' },
+    { src: 'piosenki/7.mp3', title: 'Utwór 7 (7.mp3)' },
+    { src: 'piosenki/8.mp3', title: 'Utwór 8 (8.mp3)' }
 ];
 
 let musicTracks = [];
@@ -825,12 +840,16 @@ async function initMusicPlayer() {
     // Ustaw domyślny wygląd przycisku powtarzania (domyślnie: cała playlista)
     updateRepeatButtonUI();
 
-    // Zdarzenia elementu <audio>
-    audioPlayer.addEventListener('loadedmetadata', () => {
-        if (musicDurationEl) {
+    const updateDurationDisplay = () => {
+        if (musicDurationEl && audioPlayer.duration && isFinite(audioPlayer.duration)) {
             musicDurationEl.innerText = formatMusicTime(audioPlayer.duration);
         }
-    });
+    };
+
+    // Zdarzenia elementu <audio> (Firefox często aktualizuje czas trwania w durationchange / canplay)
+    audioPlayer.addEventListener('loadedmetadata', updateDurationDisplay);
+    audioPlayer.addEventListener('durationchange', updateDurationDisplay);
+    audioPlayer.addEventListener('canplay', updateDurationDisplay);
 
     audioPlayer.addEventListener('timeupdate', () => {
         if (isSeekingMusic) return;
@@ -839,7 +858,7 @@ async function initMusicPlayer() {
         if (musicCurrentTimeEl) {
             musicCurrentTimeEl.innerText = formatMusicTime(current);
         }
-        if (duration > 0 && musicSeekEl) {
+        if (duration > 0 && isFinite(duration) && musicSeekEl) {
             const pct = (current / duration) * 100;
             musicSeekEl.value = pct;
             updateRangeTrackFill(musicSeekEl, pct);
@@ -873,14 +892,14 @@ async function initMusicPlayer() {
             isSeekingMusic = true;
             const pct = parseFloat(e.target.value) || 0;
             updateRangeTrackFill(musicSeekEl, pct);
-            if (audioPlayer.duration && musicCurrentTimeEl) {
+            if (audioPlayer.duration && isFinite(audioPlayer.duration) && musicCurrentTimeEl) {
                 musicCurrentTimeEl.innerText = formatMusicTime((pct / 100) * audioPlayer.duration);
             }
         });
 
         musicSeekEl.addEventListener('change', (e) => {
             const pct = parseFloat(e.target.value) || 0;
-            if (audioPlayer.duration) {
+            if (audioPlayer.duration && isFinite(audioPlayer.duration)) {
                 audioPlayer.currentTime = (pct / 100) * audioPlayer.duration;
             }
             isSeekingMusic = false;
@@ -933,7 +952,7 @@ async function discoverSongsFromPiosenkiFolder() {
         });
     };
 
-    // 1. Dodaj utwory wpisane ręcznie w MANUAL_PLAYLIST
+    // 1. Dodaj utwory z MANUAL_PLAYLIST (natychmiastowy start w Firefox / Chrome / Brave)
     MANUAL_PLAYLIST.forEach(item => {
         if (typeof item === 'string') {
             addTrack(item.startsWith('piosenki/') ? item : `piosenki/${item}`);
@@ -942,7 +961,17 @@ async function discoverSongsFromPiosenkiFolder() {
         }
     });
 
-    // 2. Jeśli strona działa na serwerze HTTP, spróbuj pobrać zawartość katalogu "piosenki/"
+    musicTracks = discovered;
+    renderMusicPlaylist();
+
+    if (musicTracks.length > 0) {
+        loadMusicTrack(0, false);
+    } else {
+        setEmptyMusicState();
+    }
+
+    // 2. W tle sprawdź, czy na serwerze HTTP lub w folderze są dodatkowe pliki (np. 9.mp3, 10.mp3...)
+    let addedExtra = false;
     if (window.location.protocol.startsWith('http')) {
         try {
             const res = await fetch('piosenki/');
@@ -955,6 +984,7 @@ async function discoverSongsFromPiosenkiFolder() {
                     const href = a.getAttribute('href') || '';
                     if (/\.(mp3|wav|ogg|m4a)$/i.test(href)) {
                         let cleanHref = href.split('?')[0];
+                        const countBefore = discovered.length;
                         if (cleanHref.startsWith('/')) {
                             const fileName = cleanHref.split('/').pop();
                             addTrack(`piosenki/${fileName}`);
@@ -963,37 +993,32 @@ async function discoverSongsFromPiosenkiFolder() {
                         } else {
                             addTrack(`piosenki/${cleanHref.replace(/^\.\//, '')}`);
                         }
+                        if (discovered.length > countBefore) addedExtra = true;
                     }
                 });
             }
-        } catch (_) {
-            // Ignoruj błędy przy braku listowania katalogów
+        } catch (_) {}
+    }
+
+    // Sekwencyjnie sprawdź, czy użytkownik dodał kolejne ponumerowane pliki (od 9.mp3 w górę)
+    for (let i = discovered.length + 1; i <= 30; i++) {
+        const candidate = `piosenki/${i}.mp3`;
+        if (seenSrc.has(candidate)) continue;
+        const exists = await checkAudioFileExists(candidate);
+        if (exists) {
+            addTrack(candidate, `Utwór ${i} (${i}.mp3)`);
+            addedExtra = true;
+        } else {
+            break;
         }
     }
 
-    // 3. Sprawdź ponumerowane pliki w folderze "piosenki/" (np. 1.mp3, 2.mp3... analogicznie do zdjecia/1.jpg)
-    // Działa zarówno na serwerze jak i bezpośrednio z dysku (file://) dzięki elementowi Audio!
-    if (discovered.length === 0) {
-        const candidates = [];
-        for (let i = 1; i <= 25; i++) {
-            candidates.push(`piosenki/${i}.mp3`);
+    if (addedExtra) {
+        musicTracks = discovered;
+        renderMusicPlaylist();
+        if (musicTrackCounterEl) {
+            musicTrackCounterEl.innerText = `${currentTrackIndex + 1} / ${musicTracks.length}`;
         }
-
-        const checkResults = await Promise.all(candidates.map(src => checkAudioFileExists(src)));
-        candidates.forEach((src, idx) => {
-            if (checkResults[idx]) {
-                addTrack(src, `Utwór ${idx + 1} (${idx + 1}.mp3)`);
-            }
-        });
-    }
-
-    musicTracks = discovered;
-    renderMusicPlaylist();
-
-    if (musicTracks.length > 0) {
-        loadMusicTrack(0, false);
-    } else {
-        setEmptyMusicState();
     }
 }
 
@@ -1005,14 +1030,18 @@ function checkAudioFileExists(src) {
         const finish = (exists) => {
             if (settled) return;
             settled = true;
-            tempAudio.removeAttribute('src');
-            tempAudio.load();
+            tempAudio.src = '';
             resolve(exists);
         };
 
-        const timer = setTimeout(() => finish(false), 1200);
+        const timer = setTimeout(() => finish(false), 2500);
 
         tempAudio.addEventListener('loadedmetadata', () => {
+            clearTimeout(timer);
+            finish(true);
+        }, { once: true });
+
+        tempAudio.addEventListener('canplay', () => {
             clearTimeout(timer);
             finish(true);
         }, { once: true });
@@ -1024,6 +1053,7 @@ function checkAudioFileExists(src) {
 
         tempAudio.preload = 'metadata';
         tempAudio.src = src;
+        try { tempAudio.load(); } catch (_) {}
     });
 }
 
@@ -1052,7 +1082,6 @@ function loadMusicTrack(index, autoplay = false) {
     const track = musicTracks[currentTrackIndex];
 
     audioPlayer.src = track.src;
-    audioPlayer.load();
 
     if (musicTitleEl) musicTitleEl.innerText = track.title;
     if (musicSubtitleEl) musicSubtitleEl.innerText = track.isBlob ? 'Wczytano z dysku (MP3)' : `Plik: ${track.src}`;
@@ -1067,10 +1096,16 @@ function loadMusicTrack(index, autoplay = false) {
     highlightActivePlaylistItem();
 
     if (autoplay) {
-        audioPlayer.play().catch(err => {
-            console.warn('Odtwarzanie wymaga interakcji użytkownika:', err);
-        });
+        const playPromise = audioPlayer.play();
+        if (playPromise !== undefined) {
+            playPromise.catch(err => {
+                console.warn('Odtwarzanie wymaga interakcji użytkownika:', err);
+                isMusicPlaying = false;
+                updatePlayPauseUI();
+            });
+        }
     } else {
+        try { audioPlayer.load(); } catch (_) {}
         updatePlayPauseUI();
     }
 }
@@ -1083,15 +1118,18 @@ function toggleMusicPlay(event) {
         return;
     }
 
-    if (!audioPlayer.src) {
+    if (!audioPlayer.getAttribute('src')) {
         loadMusicTrack(currentTrackIndex, true);
         return;
     }
 
     if (audioPlayer.paused) {
-        audioPlayer.play().catch(err => {
-            console.warn('Nie udało się uruchomić odtwarzania:', err);
-        });
+        const playPromise = audioPlayer.play();
+        if (playPromise !== undefined) {
+            playPromise.catch(err => {
+                console.warn('Nie udało się uruchomić odtwarzania:', err);
+            });
+        }
     } else {
         audioPlayer.pause();
     }
@@ -1113,7 +1151,7 @@ function prevMusicTrack(event) {
     } else {
         nextIdx = (currentTrackIndex - 1 + musicTracks.length) % musicTracks.length;
     }
-    loadMusicTrack(nextIdx, isMusicPlaying || !audioPlayer.paused);
+    loadMusicTrack(nextIdx, true);
 }
 
 function nextMusicTrack(event) {
@@ -1126,7 +1164,7 @@ function nextMusicTrack(event) {
     } else {
         nextIdx = (currentTrackIndex + 1) % musicTracks.length;
     }
-    loadMusicTrack(nextIdx, isMusicPlaying || !audioPlayer.paused);
+    loadMusicTrack(nextIdx, true);
 }
 
 function handleTrackEnded() {
