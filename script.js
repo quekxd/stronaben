@@ -6,7 +6,8 @@ const DEFAULT_LAYOUT = {
     'slot-0': 'panel-slider',
     'slot-1': 'panel-age',
     'slot-2': 'panel-quote',
-    'slot-3': 'panel-treat'
+    'slot-3': 'panel-treat',
+    'slot-4': 'panel-music'
 };
 
 // Załaduj zapisany układ przed startem
@@ -32,16 +33,13 @@ function applySavedLayout() {
 function saveCurrentLayout() {
     try {
         const mapping = {};
-        for (let i = 0; i < 4; i++) {
-            const slotId = `slot-${i}`;
-            const slot = document.getElementById(slotId);
-            if (slot) {
-                const panel = slot.querySelector('.app-panel');
-                if (panel) {
-                    mapping[slotId] = panel.id;
-                }
+        const slots = document.querySelectorAll('.panel-slot');
+        slots.forEach(slot => {
+            const panel = slot.querySelector('.app-panel');
+            if (panel && slot.id) {
+                mapping[slot.id] = panel.id;
             }
-        }
+        });
         localStorage.setItem('benPanelsLayout', JSON.stringify(mapping));
     } catch (e) {
         console.warn('Błąd podczas zapisywania układu:', e);
@@ -110,7 +108,9 @@ let dragState = null;
 
 function handlePointerDown(e) {
     // Ignoruj kliknięcia w interaktywne elementy
-    const interactive = e.target.closest('button, .prev, .next, .top-controls, .thumbnail, .quote-refresh-btn, .treat-tag, input, a');
+    const interactive = e.target.closest(
+        'button, .prev, .next, .top-controls, .thumbnail, .quote-refresh-btn, .treat-tag, .music-range, .playlist-item, .music-playlist, input, a'
+    );
     if (interactive) return;
 
     // Tylko lewy przycisk myszy dla pointerType 'mouse'
@@ -194,7 +194,8 @@ function startDragging(e) {
     const ghost = panel.cloneNode(true);
     ghost.classList.add('drag-ghost');
     ghost.id = 'active-drag-ghost';
-    // Usuń duplikaty ID wewnątrz ghosta, by nie zaburzać selektorów
+    // Usuń elementy audio oraz duplikaty ID wewnątrz ghosta, by nie zaburzać selektorów i dźwięku
+    ghost.querySelectorAll('audio').forEach(el => el.remove());
     ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
 
     // Wymuszenie kluczowych stylów gwarantujących brak wpływu na flex/grid
@@ -758,4 +759,586 @@ function spawnFloatingTreats(event, treatEmojis, count) {
         section.appendChild(treat);
         setTimeout(() => { treat.remove(); }, 1200);
     }
+}
+
+
+// ========================================================
+// 6. SKRYPT ODTWARZACZA MUZYKI (FOLDER "piosenki")
+// ========================================================
+
+/**
+ * LISTA UTWORÓW W FOLDERZE "piosenki/":
+ * Odtwarzacz automatycznie wykrywa pliki z folderu "piosenki/" (np. 1.mp3, 2.mp3, 3.mp3...
+ * lub wszystkie pliki .mp3 przy uruchomieniu przez serwer lokalny / hosting).
+ * Możesz także wpisać poniżej własne nazwy plików MP3 znajdujących się w folderze "piosenki":
+ */
+const MANUAL_PLAYLIST = [
+    // Przykłady (odkomentuj lub dopisz własne pliki, jeśli mają niestandardowe nazwy):
+    // { src: 'piosenki/utwor1.mp3', title: 'Utwór 1' },
+    // { src: 'piosenki/moj_pies.mp3', title: 'Mój Pies Ben' },
+];
+
+let musicTracks = [];
+let currentTrackIndex = 0;
+let isMusicPlaying = false;
+let isMusicShuffle = false;
+// Tryby powtarzania: 0 = wyłączone, 1 = powtarzaj całą playlistę, 2 = powtarzaj jeden utwór
+let musicRepeatMode = 1;
+let isSeekingMusic = false;
+let lastVolumeBeforeMute = 0.8;
+
+const audioPlayer = document.getElementById('benAudioPlayer');
+const musicTitleEl = document.getElementById('musicTitle');
+const musicSubtitleEl = document.getElementById('musicSubtitle');
+const musicTrackCounterEl = document.getElementById('musicTrackCounter');
+const musicSeekEl = document.getElementById('musicSeek');
+const musicCurrentTimeEl = document.getElementById('musicCurrentTime');
+const musicDurationEl = document.getElementById('musicDuration');
+const musicPlayBtn = document.getElementById('musicPlayBtn');
+const musicPlayIcon = document.getElementById('musicPlayIcon');
+const musicShuffleBtn = document.getElementById('musicShuffleBtn');
+const musicRepeatBtn = document.getElementById('musicRepeatBtn');
+const repeatOneBadge = document.getElementById('repeatOneBadge');
+const musicDisc = document.getElementById('musicDisc');
+const musicEq = document.getElementById('musicEq');
+const musicVolumeEl = document.getElementById('musicVolume');
+const musicVolumeIcon = document.getElementById('musicVolumeIcon');
+const musicPlaylistEl = document.getElementById('musicPlaylist');
+const musicPlaylistCountEl = document.getElementById('musicPlaylistCount');
+const musicFileInput = document.getElementById('musicFileInput');
+
+initMusicPlayer();
+
+async function initMusicPlayer() {
+    if (!audioPlayer) return;
+
+    // Przywróć zapisaną głośność
+    const savedVol = parseFloat(localStorage.getItem('benMusicVolume'));
+    const initialVol = !isNaN(savedVol) ? Math.min(1, Math.max(0, savedVol)) : 0.8;
+    audioPlayer.volume = initialVol;
+    if (musicVolumeEl) {
+        musicVolumeEl.value = initialVol;
+        updateRangeTrackFill(musicVolumeEl, initialVol * 100);
+    }
+    updateVolumeIcon(initialVol);
+
+    // Ustaw domyślny wygląd przycisku powtarzania (domyślnie: cała playlista)
+    updateRepeatButtonUI();
+
+    // Zdarzenia elementu <audio>
+    audioPlayer.addEventListener('loadedmetadata', () => {
+        if (musicDurationEl) {
+            musicDurationEl.innerText = formatMusicTime(audioPlayer.duration);
+        }
+    });
+
+    audioPlayer.addEventListener('timeupdate', () => {
+        if (isSeekingMusic) return;
+        const current = audioPlayer.currentTime || 0;
+        const duration = audioPlayer.duration || 0;
+        if (musicCurrentTimeEl) {
+            musicCurrentTimeEl.innerText = formatMusicTime(current);
+        }
+        if (duration > 0 && musicSeekEl) {
+            const pct = (current / duration) * 100;
+            musicSeekEl.value = pct;
+            updateRangeTrackFill(musicSeekEl, pct);
+        }
+    });
+
+    audioPlayer.addEventListener('play', () => {
+        isMusicPlaying = true;
+        updatePlayPauseUI();
+    });
+
+    audioPlayer.addEventListener('pause', () => {
+        isMusicPlaying = false;
+        updatePlayPauseUI();
+    });
+
+    audioPlayer.addEventListener('ended', () => {
+        handleTrackEnded();
+    });
+
+    audioPlayer.addEventListener('error', () => {
+        if (musicTracks.length === 0) return;
+        console.warn('Nie udało się odtworzyć pliku:', audioPlayer.src);
+        isMusicPlaying = false;
+        updatePlayPauseUI();
+    });
+
+    // Obsługa paska przewijania (seek)
+    if (musicSeekEl) {
+        musicSeekEl.addEventListener('input', (e) => {
+            isSeekingMusic = true;
+            const pct = parseFloat(e.target.value) || 0;
+            updateRangeTrackFill(musicSeekEl, pct);
+            if (audioPlayer.duration && musicCurrentTimeEl) {
+                musicCurrentTimeEl.innerText = formatMusicTime((pct / 100) * audioPlayer.duration);
+            }
+        });
+
+        musicSeekEl.addEventListener('change', (e) => {
+            const pct = parseFloat(e.target.value) || 0;
+            if (audioPlayer.duration) {
+                audioPlayer.currentTime = (pct / 100) * audioPlayer.duration;
+            }
+            isSeekingMusic = false;
+        });
+    }
+
+    // Obsługa suwaka głośności
+    if (musicVolumeEl) {
+        musicVolumeEl.addEventListener('input', (e) => {
+            const vol = parseFloat(e.target.value);
+            audioPlayer.muted = false;
+            audioPlayer.volume = vol;
+            if (vol > 0) lastVolumeBeforeMute = vol;
+            localStorage.setItem('benMusicVolume', vol);
+            updateRangeTrackFill(musicVolumeEl, vol * 100);
+            updateVolumeIcon(vol);
+        });
+    }
+
+    // Obsługa ręcznego wczytania plików MP3 przez okno wyboru plików
+    if (musicFileInput) {
+        musicFileInput.addEventListener('change', handleManualFilesSelected);
+    }
+
+    // Automatyczne wykrywanie utworów z folderu "piosenki/"
+    await discoverSongsFromPiosenkiFolder();
+}
+
+function cleanTrackTitle(filenameOrPath) {
+    try {
+        const decoded = decodeURIComponent(filenameOrPath);
+        const base = decoded.split('/').pop().split('\\').pop();
+        return base.replace(/\.(mp3|wav|ogg|m4a|flac)$/i, '').replace(/[_-]+/g, ' ').trim() || base;
+    } catch (_) {
+        return filenameOrPath;
+    }
+}
+
+async function discoverSongsFromPiosenkiFolder() {
+    const discovered = [];
+    const seenSrc = new Set();
+
+    const addTrack = (src, customTitle) => {
+        const normalized = src.replace(/\\/g, '/');
+        if (seenSrc.has(normalized)) return;
+        seenSrc.add(normalized);
+        discovered.push({
+            src: normalized,
+            title: customTitle || cleanTrackTitle(normalized)
+        });
+    };
+
+    // 1. Dodaj utwory wpisane ręcznie w MANUAL_PLAYLIST
+    MANUAL_PLAYLIST.forEach(item => {
+        if (typeof item === 'string') {
+            addTrack(item.startsWith('piosenki/') ? item : `piosenki/${item}`);
+        } else if (item && item.src) {
+            addTrack(item.src, item.title);
+        }
+    });
+
+    // 2. Jeśli strona działa na serwerze HTTP, spróbuj pobrać zawartość katalogu "piosenki/"
+    if (window.location.protocol.startsWith('http')) {
+        try {
+            const res = await fetch('piosenki/');
+            if (res.ok) {
+                const html = await res.text();
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(html, 'text/html');
+                const links = Array.from(doc.querySelectorAll('a'));
+                links.forEach(a => {
+                    const href = a.getAttribute('href') || '';
+                    if (/\.(mp3|wav|ogg|m4a)$/i.test(href)) {
+                        let cleanHref = href.split('?')[0];
+                        if (cleanHref.startsWith('/')) {
+                            const fileName = cleanHref.split('/').pop();
+                            addTrack(`piosenki/${fileName}`);
+                        } else if (cleanHref.startsWith('piosenki/')) {
+                            addTrack(cleanHref);
+                        } else {
+                            addTrack(`piosenki/${cleanHref.replace(/^\.\//, '')}`);
+                        }
+                    }
+                });
+            }
+        } catch (_) {
+            // Ignoruj błędy przy braku listowania katalogów
+        }
+    }
+
+    // 3. Sprawdź ponumerowane pliki w folderze "piosenki/" (np. 1.mp3, 2.mp3... analogicznie do zdjecia/1.jpg)
+    // Działa zarówno na serwerze jak i bezpośrednio z dysku (file://) dzięki elementowi Audio!
+    if (discovered.length === 0) {
+        const candidates = [];
+        for (let i = 1; i <= 25; i++) {
+            candidates.push(`piosenki/${i}.mp3`);
+        }
+
+        const checkResults = await Promise.all(candidates.map(src => checkAudioFileExists(src)));
+        candidates.forEach((src, idx) => {
+            if (checkResults[idx]) {
+                addTrack(src, `Utwór ${idx + 1} (${idx + 1}.mp3)`);
+            }
+        });
+    }
+
+    musicTracks = discovered;
+    renderMusicPlaylist();
+
+    if (musicTracks.length > 0) {
+        loadMusicTrack(0, false);
+    } else {
+        setEmptyMusicState();
+    }
+}
+
+function checkAudioFileExists(src) {
+    return new Promise(resolve => {
+        const tempAudio = new Audio();
+        let settled = false;
+
+        const finish = (exists) => {
+            if (settled) return;
+            settled = true;
+            tempAudio.removeAttribute('src');
+            tempAudio.load();
+            resolve(exists);
+        };
+
+        const timer = setTimeout(() => finish(false), 1200);
+
+        tempAudio.addEventListener('loadedmetadata', () => {
+            clearTimeout(timer);
+            finish(true);
+        }, { once: true });
+
+        tempAudio.addEventListener('error', () => {
+            clearTimeout(timer);
+            finish(false);
+        }, { once: true });
+
+        tempAudio.preload = 'metadata';
+        tempAudio.src = src;
+    });
+}
+
+function setEmptyMusicState() {
+    if (musicTitleEl) musicTitleEl.innerText = 'Brak utworów w folderze piosenki/';
+    if (musicSubtitleEl) musicSubtitleEl.innerText = 'Wrzuć pliki (np. 1.mp3, 2.mp3) lub kliknij "Wczytaj MP3"';
+    if (musicTrackCounterEl) musicTrackCounterEl.innerText = '0 / 0';
+    if (musicCurrentTimeEl) musicCurrentTimeEl.innerText = '0:00';
+    if (musicDurationEl) musicDurationEl.innerText = '0:00';
+    if (musicSeekEl) {
+        musicSeekEl.value = 0;
+        updateRangeTrackFill(musicSeekEl, 0);
+    }
+}
+
+function loadMusicTrack(index, autoplay = false) {
+    if (musicTracks.length === 0) {
+        setEmptyMusicState();
+        return;
+    }
+
+    if (index < 0) index = musicTracks.length - 1;
+    if (index >= musicTracks.length) index = 0;
+
+    currentTrackIndex = index;
+    const track = musicTracks[currentTrackIndex];
+
+    audioPlayer.src = track.src;
+    audioPlayer.load();
+
+    if (musicTitleEl) musicTitleEl.innerText = track.title;
+    if (musicSubtitleEl) musicSubtitleEl.innerText = track.isBlob ? 'Wczytano z dysku (MP3)' : `Plik: ${track.src}`;
+    if (musicTrackCounterEl) musicTrackCounterEl.innerText = `${currentTrackIndex + 1} / ${musicTracks.length}`;
+    if (musicCurrentTimeEl) musicCurrentTimeEl.innerText = '0:00';
+    if (musicDurationEl) musicDurationEl.innerText = '0:00';
+    if (musicSeekEl) {
+        musicSeekEl.value = 0;
+        updateRangeTrackFill(musicSeekEl, 0);
+    }
+
+    highlightActivePlaylistItem();
+
+    if (autoplay) {
+        audioPlayer.play().catch(err => {
+            console.warn('Odtwarzanie wymaga interakcji użytkownika:', err);
+        });
+    } else {
+        updatePlayPauseUI();
+    }
+}
+
+function toggleMusicPlay(event) {
+    if (event) event.stopPropagation();
+
+    if (musicTracks.length === 0) {
+        triggerMusicFilePicker(event);
+        return;
+    }
+
+    if (!audioPlayer.src) {
+        loadMusicTrack(currentTrackIndex, true);
+        return;
+    }
+
+    if (audioPlayer.paused) {
+        audioPlayer.play().catch(err => {
+            console.warn('Nie udało się uruchomić odtwarzania:', err);
+        });
+    } else {
+        audioPlayer.pause();
+    }
+}
+
+function prevMusicTrack(event) {
+    if (event) event.stopPropagation();
+    if (musicTracks.length === 0) return;
+
+    // Jeśli utwór gra dłużej niż 3 sekundy, cofnij na początek utworu
+    if (audioPlayer.currentTime > 3) {
+        audioPlayer.currentTime = 0;
+        return;
+    }
+
+    let nextIdx;
+    if (isMusicShuffle && musicTracks.length > 1) {
+        nextIdx = getRandomTrackIndex();
+    } else {
+        nextIdx = (currentTrackIndex - 1 + musicTracks.length) % musicTracks.length;
+    }
+    loadMusicTrack(nextIdx, isMusicPlaying || !audioPlayer.paused);
+}
+
+function nextMusicTrack(event) {
+    if (event) event.stopPropagation();
+    if (musicTracks.length === 0) return;
+
+    let nextIdx;
+    if (isMusicShuffle && musicTracks.length > 1) {
+        nextIdx = getRandomTrackIndex();
+    } else {
+        nextIdx = (currentTrackIndex + 1) % musicTracks.length;
+    }
+    loadMusicTrack(nextIdx, isMusicPlaying || !audioPlayer.paused);
+}
+
+function handleTrackEnded() {
+    if (musicTracks.length === 0) return;
+
+    if (musicRepeatMode === 2) {
+        // Powtarzaj jeden utwór
+        audioPlayer.currentTime = 0;
+        audioPlayer.play().catch(() => {});
+        return;
+    }
+
+    if (isMusicShuffle && musicTracks.length > 1) {
+        loadMusicTrack(getRandomTrackIndex(), true);
+        return;
+    }
+
+    const isLast = currentTrackIndex === musicTracks.length - 1;
+    if (isLast && musicRepeatMode === 0) {
+        // Koniec playlisty bez zapętlenia
+        isMusicPlaying = false;
+        updatePlayPauseUI();
+        audioPlayer.currentTime = 0;
+    } else {
+        loadMusicTrack((currentTrackIndex + 1) % musicTracks.length, true);
+    }
+}
+
+function getRandomTrackIndex() {
+    if (musicTracks.length <= 1) return 0;
+    let idx;
+    do {
+        idx = Math.floor(Math.random() * musicTracks.length);
+    } while (idx === currentTrackIndex);
+    return idx;
+}
+
+function toggleMusicShuffle(event) {
+    if (event) event.stopPropagation();
+    isMusicShuffle = !isMusicShuffle;
+    if (musicShuffleBtn) {
+        musicShuffleBtn.classList.toggle('active', isMusicShuffle);
+    }
+}
+
+function toggleMusicRepeat(event) {
+    if (event) event.stopPropagation();
+    musicRepeatMode = (musicRepeatMode + 1) % 3;
+    updateRepeatButtonUI();
+}
+
+function updateRepeatButtonUI() {
+    if (!musicRepeatBtn || !repeatOneBadge) return;
+    if (musicRepeatMode === 0) {
+        musicRepeatBtn.classList.remove('active');
+        repeatOneBadge.classList.remove('show');
+        musicRepeatBtn.title = 'Powtarzanie: wyłączone';
+    } else if (musicRepeatMode === 1) {
+        musicRepeatBtn.classList.add('active');
+        repeatOneBadge.classList.remove('show');
+        musicRepeatBtn.title = 'Powtarzanie: cała playlista';
+    } else {
+        musicRepeatBtn.classList.add('active');
+        repeatOneBadge.classList.add('show');
+        musicRepeatBtn.title = 'Powtarzanie: jeden utwór';
+    }
+}
+
+function toggleMusicMute(event) {
+    if (event) event.stopPropagation();
+    if (!audioPlayer) return;
+
+    if (audioPlayer.muted || audioPlayer.volume === 0) {
+        audioPlayer.muted = false;
+        const restored = lastVolumeBeforeMute > 0 ? lastVolumeBeforeMute : 0.8;
+        audioPlayer.volume = restored;
+        if (musicVolumeEl) {
+            musicVolumeEl.value = restored;
+            updateRangeTrackFill(musicVolumeEl, restored * 100);
+        }
+        updateVolumeIcon(restored);
+    } else {
+        lastVolumeBeforeMute = audioPlayer.volume;
+        audioPlayer.muted = true;
+        if (musicVolumeEl) {
+            musicVolumeEl.value = 0;
+            updateRangeTrackFill(musicVolumeEl, 0);
+        }
+        updateVolumeIcon(0);
+    }
+}
+
+function updateVolumeIcon(vol) {
+    if (!musicVolumeIcon) return;
+    if (audioPlayer.muted || vol === 0) {
+        musicVolumeIcon.innerHTML = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
+    } else if (vol < 0.5) {
+        musicVolumeIcon.innerHTML = '<path d="M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z"/>';
+    } else {
+        musicVolumeIcon.innerHTML = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
+    }
+}
+
+function updatePlayPauseUI() {
+    if (musicPlayIcon) {
+        if (isMusicPlaying) {
+            musicPlayIcon.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
+        } else {
+            musicPlayIcon.innerHTML = '<path d="M8 5v14l11-7z"/>';
+        }
+    }
+    if (musicDisc) {
+        musicDisc.classList.toggle('playing', isMusicPlaying);
+    }
+    if (musicEq) {
+        musicEq.classList.toggle('playing', isMusicPlaying);
+    }
+}
+
+function updateRangeTrackFill(rangeEl, pct) {
+    if (!rangeEl) return;
+    const clamped = Math.min(100, Math.max(0, pct));
+    rangeEl.style.background = `linear-gradient(to right, #f1c40f ${clamped}%, rgba(255, 255, 255, 0.14) ${clamped}%)`;
+}
+
+function formatMusicTime(sec) {
+    if (!sec || isNaN(sec) || !isFinite(sec)) return '0:00';
+    const totalSec = Math.floor(sec);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${s < 10 ? '0' + s : s}`;
+}
+
+function triggerMusicFilePicker(event) {
+    if (event) event.stopPropagation();
+    if (musicFileInput) {
+        musicFileInput.click();
+    }
+}
+
+function handleManualFilesSelected(event) {
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) return;
+
+    const wasEmpty = musicTracks.length === 0;
+
+    files.forEach(file => {
+        const blobUrl = URL.createObjectURL(file);
+        musicTracks.push({
+            src: blobUrl,
+            title: cleanTrackTitle(file.name),
+            isBlob: true
+        });
+    });
+
+    renderMusicPlaylist();
+
+    if (wasEmpty && musicTracks.length > 0) {
+        loadMusicTrack(0, true);
+    } else if (musicTrackCounterEl) {
+        musicTrackCounterEl.innerText = `${currentTrackIndex + 1} / ${musicTracks.length}`;
+    }
+
+    event.target.value = '';
+}
+
+function renderMusicPlaylist() {
+    if (!musicPlaylistEl) return;
+    musicPlaylistEl.innerHTML = '';
+
+    if (musicPlaylistCountEl) {
+        const count = musicTracks.length;
+        musicPlaylistCountEl.innerText = `${count} ${count === 1 ? 'utwór' : (count >= 2 && count <= 4 ? 'utwory' : 'utworów')}`;
+    }
+
+    if (musicTracks.length === 0) {
+        const emptyDiv = document.createElement('div');
+        emptyDiv.className = 'playlist-empty';
+        emptyDiv.innerHTML = 'Folder <strong>piosenki/</strong> jest obecnie pusty.<br>Wrzuć do niego pliki MP3 (np. <code>1.mp3</code>, <code>2.mp3</code>) lub użyj przycisku <strong>📂 Wczytaj MP3</strong>.';
+        musicPlaylistEl.appendChild(emptyDiv);
+        return;
+    }
+
+    musicTracks.forEach((track, idx) => {
+        const item = document.createElement('div');
+        item.className = `playlist-item${idx === currentTrackIndex ? ' active' : ''}`;
+        item.onclick = (e) => {
+            e.stopPropagation();
+            loadMusicTrack(idx, true);
+        };
+
+        const indexSpan = document.createElement('span');
+        indexSpan.className = 'playlist-item-index';
+        indexSpan.innerText = `${idx + 1}.`;
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'playlist-item-title';
+        titleSpan.innerText = track.title;
+
+        item.appendChild(indexSpan);
+        item.appendChild(titleSpan);
+        musicPlaylistEl.appendChild(item);
+    });
+}
+
+function highlightActivePlaylistItem() {
+    if (!musicPlaylistEl) return;
+    const items = musicPlaylistEl.querySelectorAll('.playlist-item');
+    items.forEach((item, idx) => {
+        item.classList.toggle('active', idx === currentTrackIndex);
+        if (idx === currentTrackIndex) {
+            item.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    });
 }

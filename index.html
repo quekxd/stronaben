@@ -66,7 +66,7 @@
             </div>
         </div>
 
-        <!-- BOCZNY PANEL: 3 SLOTY -->
+        <!-- BOCZNY PANEL: 4 SLOTY -->
         <div class="sidebar-slots" id="sidebarSlots">
             
             <!-- SLOT 1 -->
@@ -157,6 +157,119 @@
                 </div>
             </div>
 
+            <!-- SLOT 4 -->
+            <div class="panel-slot slot-small" data-slot-id="4" id="slot-4">
+                <!-- ODTWARZACZ MUZYKI -->
+                <div class="app-panel widget-box music-widget" id="panel-music" data-panel-id="panel-music">
+                    <div class="drag-handle" title="Przeciągnij panel">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                            <circle cx="8" cy="6" r="2"/>
+                            <circle cx="16" cy="6" r="2"/>
+                            <circle cx="8" cy="12" r="2"/>
+                            <circle cx="16" cy="12" r="2"/>
+                            <circle cx="8" cy="18" r="2"/>
+                            <circle cx="16" cy="18" r="2"/>
+                        </svg>
+                    </div>
+
+                    <div class="music-inner">
+                        <!-- Nagłówek i okładka / wizualizator -->
+                        <div class="music-top">
+                            <div class="music-disc" id="musicDisc">
+                                <img src="ikona.png" alt="Ben FM" onerror="this.style.display='none'">
+                                <div class="disc-center"></div>
+                            </div>
+                            <div class="music-info">
+                                <div class="music-badge-row">
+                                    <span class="music-label">🎵 Ben FM</span>
+                                    <div class="music-eq" id="musicEq">
+                                        <span></span><span></span><span></span><span></span>
+                                    </div>
+                                    <span class="music-track-counter" id="musicTrackCounter">0 / 0</span>
+                                </div>
+                                <div class="music-title-wrap">
+                                    <h3 class="music-title" id="musicTitle">Ładowanie utworów...</h3>
+                                </div>
+                                <p class="music-subtitle" id="musicSubtitle">Folder: piosenki/</p>
+                            </div>
+                        </div>
+
+                        <!-- Pasek postępu utworu -->
+                        <div class="music-progress-section">
+                            <input type="range" id="musicSeek" class="music-range music-seek" min="0" max="100" value="0" step="0.1" title="Przewiń utwór">
+                            <div class="music-times">
+                                <span id="musicCurrentTime">0:00</span>
+                                <span id="musicDuration">0:00</span>
+                            </div>
+                        </div>
+
+                        <!-- Główne przyciski sterowania -->
+                        <div class="music-controls">
+                            <button class="music-btn music-btn-sm" id="musicShuffleBtn" onclick="toggleMusicShuffle(event)" title="Losowe odtwarzanie">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                                    <path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/>
+                                </svg>
+                            </button>
+
+                            <button class="music-btn" id="musicPrevBtn" onclick="prevMusicTrack(event)" title="Poprzedni utwór">
+                                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                                    <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>
+                                </svg>
+                            </button>
+
+                            <button class="music-btn music-btn-play" id="musicPlayBtn" onclick="toggleMusicPlay(event)" title="Odtwórz / Pauza">
+                                <svg id="musicPlayIcon" viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
+                                    <path d="M8 5v14l11-7z"/>
+                                </svg>
+                            </button>
+
+                            <button class="music-btn" id="musicNextBtn" onclick="nextMusicTrack(event)" title="Następny utwór">
+                                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                                    <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+                                </svg>
+                            </button>
+
+                            <button class="music-btn music-btn-sm" id="musicRepeatBtn" onclick="toggleMusicRepeat(event)" title="Powtarzanie">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                                    <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/>
+                                </svg>
+                                <span class="repeat-one-badge" id="repeatOneBadge">1</span>
+                            </button>
+                        </div>
+
+                        <!-- Dolny pasek: głośność + wczytywanie plików -->
+                        <div class="music-bottom-bar">
+                            <div class="music-volume-wrap">
+                                <button class="music-mute-btn" id="musicMuteBtn" onclick="toggleMusicMute(event)" title="Wycisz / Przywróć dźwięk">
+                                    <svg id="musicVolumeIcon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                                        <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+                                    </svg>
+                                </button>
+                                <input type="range" id="musicVolume" class="music-range music-volume" min="0" max="1" step="0.01" value="0.8" title="Głośność">
+                            </div>
+
+                            <div class="music-actions">
+                                <button class="music-folder-btn" onclick="triggerMusicFilePicker(event)" title="Dodaj lub wczytaj pliki MP3 z dysku">
+                                    📂 Wczytaj MP3
+                                </button>
+                                <input type="file" id="musicFileInput" accept="audio/*,.mp3" multiple hidden>
+                            </div>
+                        </div>
+
+                        <!-- Playlista (widoczna w dużym slocie i na telefonie) -->
+                        <div class="music-playlist-container" id="musicPlaylistContainer">
+                            <div class="music-playlist-header">
+                                <span>Lista utworów (piosenki/)</span>
+                                <span id="musicPlaylistCount">0 utworów</span>
+                            </div>
+                            <div class="music-playlist" id="musicPlaylist"></div>
+                        </div>
+                    </div>
+
+                    <audio id="benAudioPlayer" preload="metadata"></audio>
+                </div>
+            </div>
+
         </div>
     </div>
 
@@ -164,6 +277,7 @@
     <button class="reset-layout-btn" id="resetLayoutBtn" onclick="resetLayout()" title="Przywróć domyślny układ paneli">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
             <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+        </svg>
         <span>Resetuj układ</span>
     </button>
 
